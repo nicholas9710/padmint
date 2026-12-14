@@ -1,14 +1,4 @@
 name: Build a game for iPhone and iPad
-# For players without a Mac with Apple Silicon. Use a public fork for the listed games
-# except DarkPad, which requires a private repository and its Actions allowance. Open
-# Actions, choose this workflow, pick a game and press Run workflow. GitHub makes your
-# copy from the game's latest release, the same way PadMint does on a Mac. These games
-# take your own game file inside the app after installing, so nothing of yours is
-# uploaded. The IPA stays with your run for one day: download it, install it with
-# Sideloadly and add your game in the app. README: "No Mac? Build on GitHub's Mac".
-# On a pull request that changes this route, and every Monday in PadMint's own repository,
-# every listed game is built on a clean Mac and nothing is kept: a game whose setup
-# commands or recipe stopped working on a fresh Mac fails here before players find it.
 on:
   workflow_dispatch:
     inputs:
@@ -43,19 +33,36 @@ on:
       - scripts/github-build.py
       - 'catalog/**'
       - 'padmint/**'
-      # The browser window: builds run "python -m padmint make", which never loads it.
       - '!padmint/ui.py'
       - 'tests/test_github_build.py'
   schedule:
-    - cron: '0 3 * * 1'
+    - cron: '*/30 * * * *'
 permissions:
+  actions: read
   contents: read
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 jobs:
+  check-done:
+    runs-on: ubuntu-latest
+    outputs:
+      already_done: ${{ steps.check.outputs.already_done }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DONE=$(gh api "repos/${{ github.repository }}/actions/workflows/build-for-iphone.yml/runs?per_page=30" \
+            --jq '[.workflow_runs[] | select(.id != '"${{ github.run_id }}"' and .created_at >= "2026-12-14T11:12:00Z" and .status == "completed" and .conclusion == "success")] | length')
+          if [ "$DONE" -gt 0 ]; then
+            echo "already_done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "already_done=false" >> "$GITHUB_OUTPUT"
+          fi
   select-games:
-    if: github.event_name != 'schedule' || github.repository == 'chrissotraidis/padmint'
+    needs: check-done
+    if: needs.check-done.outputs.already_done != 'true'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.games.outputs.matrix }}
@@ -65,7 +72,7 @@ jobs:
           persist-credentials: false
       - id: games
         env:
-          GAME: ${{ github.event_name == 'workflow_dispatch' && inputs.game || '' }}
+          GAME: ${{ inputs.game || 'maskpad' }}
         run: |
           matrix=$(python3 scripts/github-build.py --matrix "$GAME")
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
@@ -96,7 +103,7 @@ jobs:
         run: |
           ls -la
           shasum -a 256 ./*.ipa | tee SHA256SUMS
-      - if: github.event_name == 'workflow_dispatch'
+      - if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.game }}-iphone-${{ github.run_number }}
